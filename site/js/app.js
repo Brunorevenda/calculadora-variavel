@@ -499,7 +499,7 @@
     });
     const pend = list.filter(function (v) { return v.ativo !== false && !v.temAcesso && !(S.codes[v.id] && new Date(S.codes[v.id].exp) > new Date() && S.codes[v.id].tentativas < 5); });
     return h('div', null,
-      ttl('Vendedores', 'Cadastro, acesso por usuário e código, e metas e pesos padrão', h('div', { class: 'filters' }, h('button', { class: 'btn gh', onclick: function () { if (pend.length) codesModal(pend); else RM.toast('Todos já acessaram ou têm código válido.'); }, text: 'Gerar códigos pendentes (' + pend.length + ')' }), h('button', { class: 'btn br', onclick: function () { vendModal(null); }, text: 'Novo vendedor' }))),
+      ttl('Vendedores', 'Cadastro, acesso por usuário e código, e metas e pesos padrão', h('div', { class: 'filters' }, h('button', { class: 'btn gh', onclick: bulkModal, text: 'Editar usuários' }), h('button', { class: 'btn gh', onclick: function () { if (pend.length) codesModal(pend); else RM.toast('Todos já acessaram ou têm código válido.'); }, text: 'Gerar códigos pendentes (' + pend.length + ')' }), h('button', { class: 'btn br', onclick: function () { vendModal(null); }, text: 'Novo vendedor' }))),
       h('div', { class: 'card cc' }, h('div', { class: 'tw' }, h('table', null, h('thead', null, h('tr', null, ['Nome', 'Usuário', 'Equipe', 'Perfil', 'Situação', 'Acesso', ''].map(function (t) { return h('th', { class: t ? 'l' : '', text: t }); }))), h('tbody', null, rows))),
         h('p', { class: 'note', text: 'Como funciona: gere um código para a pessoa e envie a ela em mensagem individual. No primeiro acesso ela informa usuário + código e cria a própria senha. O código vale 7 dias, serve uma só vez e bloqueia após 5 erros. Esqueceu a senha? Gere um novo código.' })));
   }
@@ -534,7 +534,7 @@
     openModal(novo ? 'Novo vendedor' : 'Editar ' + v.nome, function (close) {
       v = v || { pesos: {}, metas: {}, perfil: 'vendedor', ativo: true, equipe: (S.cfg.equipes || [])[0] || '' };
       const nome = h('input', { class: 'inp w', value: v.nome || '' });
-      const user = h('input', { class: 'inp w', value: v.id || '', disabled: !novo, placeholder: 'ex.: joao (deixe vazio para usar o nome)', autocapitalize: 'none' });
+      const user = h('input', { class: 'inp w', value: v.id || '', disabled: !novo, placeholder: 'ex.: joao (deixe vazio para usar o nome)', autocapitalize: 'none', title: novo ? '' : 'Para alterar o usuário, use “Editar usuários” na lista.' });
       const eq = h('select', { class: 'inp w' }, [''].concat(S.cfg.equipes || []).map(function (q) { return h('option', { value: q, selected: q === (v.equipe || ''), text: q || '–' }); }));
       const perfil = h('select', { class: 'inp w' }, [['vendedor', 'Vendedor'], ['admin', 'Administrador']].map(function (o) { return h('option', { value: o[0], selected: o[0] === (v.perfil || 'vendedor'), text: o[1] }); }));
       const ativo = h('input', { type: 'checkbox', checked: v.ativo !== false });
@@ -579,6 +579,68 @@
           h('div', { class: 'kl', style: 'margin:4px 0 8px', text: 'Metas e pesos padrão' }), grid,
           h('p', { class: 'note', text: 'Os padrões valem para meses sem lançamento. Cada mês pode ser ajustado em “Metas e pesos”.' }), err),
         actions: [del, h('button', { class: 'btn gh', onclick: close, text: 'Cancelar' }), ok]
+      };
+    });
+  }
+
+
+  // Edição em lote de nomes e usuários (logins)
+  function bulkModal() {
+    const list = S.vend.slice().sort(function (a, b) { return (a.perfil === 'admin' ? 0 : 1) - (b.perfil === 'admin' ? 0 : 1) || a.nome.localeCompare(b.nome, 'pt-BR'); });
+    openModal('Editar usuários', function (close) {
+      const rows = list.map(function (v) {
+        return { v: v, nome: h('input', { class: 'inp w', value: v.nome, 'aria-label': 'Nome de ' + v.nome }), user: h('input', { class: 'inp w pw', value: v.id, autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Usuário de ' + v.nome }) };
+      });
+      const err = h('div', { class: 'err', style: 'display:none' });
+      const fail = function (m) { err.textContent = m; err.style.display = ''; };
+      const ok = h('button', { class: 'btn br', text: 'Salvar alterações', onclick: async function () {
+        err.style.display = 'none';
+        const plan = rows.map(function (r) { return { v: r.v, nome: r.nome.value.trim(), novo: r.user.value.trim().toLowerCase() }; });
+        const rx = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+        for (const x of plan) {
+          if (!x.nome) return fail('Há um nome em branco.');
+          if (!rx.test(x.novo) || x.novo.length > 40) return fail('Usuário inválido para ' + x.v.nome + ': use só letras minúsculas, números e hífen (sem espaços nem acentos).');
+        }
+        const finals = plan.map(function (x) { return x.novo; });
+        const dup = finals.filter(function (f, i) { return finals.indexOf(f) !== i; })[0];
+        if (dup) return fail('O usuário “' + dup + '” aparece mais de uma vez.');
+        const nomes = plan.filter(function (x) { return x.nome !== x.v.nome; });
+        const ren = plan.filter(function (x) { return x.novo !== x.v.id; });
+        if (!nomes.length && !ren.length) { close(); return; }
+        const meChanged = ren.some(function (x) { return x.v.id === S.sess.id; });
+        const proceed = async function () {
+          ok.disabled = true; let fim = false;
+          const done = await guard(async function () {
+            for (const x of nomes) chk(await S.sb.from('vendedores').update({ nome: x.nome }).eq('id', x.v.id));
+            const olds = ren.map(function (x) { return x.v.id; });
+            const chain = ren.some(function (x) { return olds.indexOf(x.novo) >= 0; });   // troca em cadeia/cruzada: passa por nomes temporários
+            const call = async function (de, para) {
+              const r = chk(await S.sb.rpc('renomear_usuario', { p_antigo: de, p_novo: para })).data;
+              if (r !== 'ok') throw new Error({ existe: 'O usuário ' + para + ' já existe.', invalido: 'Usuário inválido: ' + para, inexistente: 'Cadastro não encontrado: ' + de }[r] || 'Falha ao renomear ' + de);
+            };
+            if (chain) {
+              const tag = Date.now().toString(36);
+              for (let i = 0; i < ren.length; i++) { await call(ren[i].v.id, 'tmp-' + tag + '-' + i); }
+              for (let i = 0; i < ren.length; i++) { await call('tmp-' + tag + '-' + i, ren[i].novo); }
+            } else { for (const x of ren) await call(x.v.id, x.novo); }
+            return true;
+          });
+          ok.disabled = false;
+          if (done) {
+            close();
+            if (meChanged) { RM.toast('Seu usuário mudou. Entre novamente com o novo usuário.'); await S.sb.auth.signOut(); return; }
+            RM.toast('Alterações salvas.'); await fetchAll();
+          } else { await fetchAll(); }
+        };
+        if (ren.length) confirmModal('Alterar ' + ren.length + ' usuário(s)?', 'Quem já acessou passa a entrar com o novo usuário (a senha continua a mesma) e será desconectado. Avise as pessoas. Lançamentos e códigos acompanham a troca.', proceed);
+        else proceed();
+      } });
+      return {
+        body: h('div', null,
+          h('p', { class: 'note', style: 'margin:0 0 12px', text: 'Altere o nome e/ou o usuário de login de quem precisar. Usuário: só letras minúsculas, números e hífen. Deixe como está quem não muda.' }),
+          h('div', { class: 'tw', style: 'max-height:52vh;overflow:auto' }, h('table', null, h('thead', null, h('tr', null, h('th', { class: 'l', text: 'Nome' }), h('th', { class: 'l', text: 'Usuário (login)' }))),
+            h('tbody', null, rows.map(function (r) { return h('tr', null, h('td', null, r.nome), h('td', null, r.user)); })))), err),
+        actions: [h('button', { class: 'btn gh', onclick: close, text: 'Cancelar' }), ok]
       };
     });
   }
