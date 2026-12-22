@@ -534,7 +534,7 @@
     openModal(novo ? 'Novo vendedor' : 'Editar ' + v.nome, function (close) {
       v = v || { pesos: {}, metas: {}, perfil: 'vendedor', ativo: true, equipe: (S.cfg.equipes || [])[0] || '' };
       const nome = h('input', { class: 'inp w', value: v.nome || '' });
-      const user = h('input', { class: 'inp w', value: v.id || '', disabled: !novo, placeholder: 'ex.: joao (deixe vazio para usar o nome)', autocapitalize: 'none', title: novo ? '' : 'Para alterar o usuário, use “Editar usuários” na lista.' });
+      const user = h('input', { class: 'inp w', value: v.id || '', placeholder: 'ex.: joao (deixe vazio para usar o nome)', autocapitalize: 'none', spellcheck: 'false' });
       const eq = h('select', { class: 'inp w' }, [''].concat(S.cfg.equipes || []).map(function (q) { return h('option', { value: q, selected: q === (v.equipe || ''), text: q || '–' }); }));
       const perfil = h('select', { class: 'inp w' }, [['vendedor', 'Vendedor'], ['admin', 'Administrador']].map(function (o) { return h('option', { value: o[0], selected: o[0] === (v.perfil || 'vendedor'), text: o[1] }); }));
       const ativo = h('input', { type: 'checkbox', checked: v.ativo !== false });
@@ -550,7 +550,15 @@
         err.style.display = 'none';
         const fail = function (m) { err.textContent = m; err.style.display = ''; };
         if (!nome.value.trim()) return fail('Informe o nome.');
-        let id = v.id;
+        let id = v.id, renameTo = null;
+        if (!novo) {
+          const nu = (user.value || '').trim().toLowerCase();
+          if (nu && nu !== v.id) {
+            if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(nu) || nu.length > 40) return fail('Usuário inválido: use só letras minúsculas, números e hífen (sem espaços nem acentos).');
+            if (S.vendMap[nu]) return fail('Esse usuário já existe.');
+            renameTo = nu;
+          }
+        }
         if (novo) { id = RM.slug(user.value || nome.value); if (!id) return fail('Informe um usuário válido (letras e números).'); if (S.vendMap[id]) return fail('Esse usuário já existe.'); }
         if (!novo && (!ativo.checked || perfil.value !== 'admin') && v.perfil === 'admin' && S.vend.filter(function (x) { return x.perfil === 'admin' && x.ativo !== false && x.id !== v.id; }).length < 1) return fail('Mantenha ao menos um administrador ativo.');
         if (!novo && id === S.sess.id && (perfil.value !== 'admin' || !ativo.checked)) return fail('Você não pode remover seu próprio acesso de administrador.');
@@ -559,10 +567,24 @@
         Object.keys(v.pesos || {}).forEach(function (k) { if (!(k in pesos)) pesos[k] = v.pesos[k]; });
         Object.keys(v.metas || {}).forEach(function (k) { if (!(k in metas)) metas[k] = v.metas[k]; });
         const row = { id: id, nome: nome.value.trim(), equipe: eq.value, perfil: perfil.value, ativo: ativo.checked, pesos: pesos, metas: metas };
-        ok.disabled = true;
-        const done = await guard(async function () { chk(await S.sb.from('vendedores').upsert(row)); return true; });
-        ok.disabled = false;
-        if (done) { RM.toast(novo ? 'Vendedor salvo. Gere o código de acesso dele na lista.' : 'Vendedor salvo.'); close(); await fetchAll(); }
+        const run = async function () {
+          ok.disabled = true;
+          const done = await guard(async function () {
+            chk(await S.sb.from('vendedores').upsert(row));
+            if (renameTo) {
+              const r = chk(await S.sb.rpc('renomear_usuario', { p_antigo: v.id, p_novo: renameTo })).data;
+              if (r !== 'ok') throw new Error({ existe: 'Esse usuário já existe.', invalido: 'Usuário inválido.', inexistente: 'Cadastro não encontrado.' }[r] || 'Falha ao alterar o usuário.');
+            }
+            return true;
+          });
+          ok.disabled = false;
+          if (!done) { await fetchAll(); return; }
+          close();
+          if (renameTo && v.id === S.sess.id) { RM.toast('Seu usuário mudou. Entre novamente com o novo usuário.'); await S.sb.auth.signOut(); return; }
+          RM.toast(novo ? 'Vendedor salvo. Gere o código de acesso dele na lista.' : 'Vendedor salvo.'); await fetchAll();
+        };
+        if (renameTo && v.temAcesso) confirmModal('Alterar o usuário de ' + v.nome + '?', 'Ela(e) passa a entrar com o usuário “' + renameTo + '” (a senha continua a mesma) e será desconectada(o). Avise a pessoa.', run);
+        else run();
       } });
       const del = novo ? null : h('button', { class: 'btn dg', text: 'Excluir', onclick: function () {
         if (v.id === S.sess.id) { err.textContent = 'Você não pode excluir o próprio acesso.'; err.style.display = ''; return; }
